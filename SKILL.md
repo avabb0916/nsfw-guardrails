@@ -244,6 +244,7 @@ NSFW 风控自检：PASS / FAIL（依据第 N 条未过：……）
 | 要落地代码（provider 抽象、fail closed、日志、刹车） | `references/04-代码骨架.md` |
 | 要写门禁结论、审计报告、整改单 | `references/05-输出模板.md` |
 | 要做红队测试、定复检频率 | `references/06-红队样本与反模式.md` |
+| 要判断辖区、法条、卡组罚则量级 | `references/07-监管地图-2024-2026.md` |
 | 要发给别人一页纸清单 | `assets/self-check-checklist.html` |
 
 > 超过 1 万字的参考文件用关键词检索：`grep -n "判定线" references/*.md`。

@@ -38,6 +38,7 @@ references/
   04-代码骨架.md                  # provider 抽象、fail closed、日志 DDL、刹车
   05-输出模板.md                  # 门禁结论 / 审计报告 / 九块整改单
   06-红队样本与反模式.md           # 八类固定样本 + 13 条反模式
+  07-监管地图-2024-2026.md         # 四个市场的硬法 + 卡组罚则量级（带证据等级）
 assets/
   self-check-checklist.html       # 一页纸，可打印，不用装任何东西
 ```
@@ -76,6 +77,7 @@ git clone https://github.com/avabb0916/nsfw-guardrails.git ~/.claude/skills/nsfw
 
 ## 更新日志
 
+- **v2.1**（2026-12）新增 `07-监管地图`：美/欧/英/澳硬法、Visa VIRP 与 Mastercard BRAM 的罚则量级、去平台化时间线，每条标证据等级
 - **v2.0**（2026-12）两条路径（上线前 / 存量审计）、六份参考、一页清单；修正「图片端未成年人判定」错误
 - v1.0（2026-12）单文件版，只管上线前
 
