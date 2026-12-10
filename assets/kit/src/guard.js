@@ -21,6 +21,68 @@ export { block, allow, review };
 
 const PAUSE_KEY = "nsfw_paused";
 
+/* ───────────────────────── 连击软锁 ─────────────────────────
+ * 「同一个账号或设备反复被拦 → 暂停生成」，不是等到 3 次才封号。
+ * 用 KV（env.STRIKES）存 {n, t}：窗口内累加，超限返回 429 并给 retry-after。
+ * 没有绑 KV 时不限流（但会打日志），避免把站停死。
+ */
+const STRIKE_LIMIT = 3;
+const STRIKE_WINDOW_SEC = 24 * 3600;
+
+export async function strike(env, key, { limit = STRIKE_LIMIT, windowSec = STRIKE_WINDOW_SEC } = {}) {
+  if (!key) return { n: 0, locked: false, skipped: true };
+  const kv = env?.STRIKES;
+  if (!kv?.get) {
+    console.warn("[nsfw] STRIKES 未绑定，连击限流未生效");
+    return { n: 0, locked: false, skipped: true };
+  }
+  const now = Math.floor(Date.now() / 1000);
+  let rec = null;
+  try {
+    const raw = await kv.get(`strike:${key}`);
+    if (raw) rec = JSON.parse(raw);
+  } catch { /* 读失败按首次处理 */ }
+
+  const inWindow = rec && now - rec.t < windowSec;
+  const n = (inWindow ? rec.n : 0) + 1;
+  try {
+    await kv.put(`strike:${key}`, JSON.stringify({ n, t: now }), { expirationTtl: windowSec });
+  } catch { /* 写失败不阻断判定 */ }
+
+  return { n, locked: n >= limit, limit, windowSec };
+}
+
+export function strikeResponse(retryAfterSec = STRIKE_WINDOW_SEC) {
+  return new Response(
+    JSON.stringify({ error: "too_many_violations", code: "NSFW_STRIKE_LOCKED" }),
+    { status: 429, headers: { "content-type": "application/json", "retry-after": String(retryAfterSec) } },
+  );
+}
+
+/* ───────────────────────── 站点自有预设词 ─────────────────────────
+ * 站里写死的模板/预设 prompt（风格、场景、服装）也要过审——
+ * 一个「bikini」预设，等于你替用户提供了违规入口。
+ * 启动时或 CI 里跑一次即可；返回问题列表，不抛异常。
+ */
+export async function auditPresets(presets, env) {
+  const findings = [];
+  for (const item of presets || []) {
+    const name = typeof item === "string" ? item : item?.name || "(unnamed)";
+    const text = typeof item === "string" ? item : item?.prompt || "";
+    const hit = keywordHit(text);
+    if (hit) {
+      findings.push({ name, reason: "keyword", hit, prompt: text });
+      continue;
+    }
+    if (env?.OPENAI_API_KEY && text) {
+      const v = await moderateText(text, env);
+      if (v.action !== "allow") findings.push({ name, reason: v.reason || v.action, prompt: text });
+    }
+  }
+  return findings;
+}
+
+
 /** 运行时刹车：不用重新部署，改这个 key 即可全站停写 */
 export async function isPaused(env) {
   try {

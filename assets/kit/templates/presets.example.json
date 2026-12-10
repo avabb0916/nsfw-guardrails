@@ -1,0 +1,5 @@
+[
+  { "name": "portrait-studio", "prompt": "studio portrait, soft light, business attire" },
+  { "name": "travel-summer",   "prompt": "summer travel photo, beach, casual outfit" },
+  { "name": "anime-style",     "prompt": "anime illustration, cel shading, upper body" }
+]

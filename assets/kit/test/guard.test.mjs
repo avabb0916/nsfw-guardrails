@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 
-import { checkText, checkImage, pauseGate, logEvent, exportByJob, isPaused } from "../src/guard.js";
+import { checkText, checkImage, pauseGate, logEvent, exportByJob, isPaused, strike, strikeResponse, auditPresets } from "../src/guard.js";
 import { moderateText } from "../src/providers.js";
 
 const realFetch = globalThis.fetch;
@@ -194,4 +194,64 @@ test("按 job 导出记录", async () => {
   const rows = await exportByJob({ DB: fakeDB(store) }, "job_1");
   assert.ok(Array.isArray(rows));
   assert.equal(rows[0].stage, "input_text");
+});
+
+/* ───────── 连击软锁（同一账号/设备反复被拦 → 暂停生成） ───────── */
+
+function mockKV(seed = {}) {
+  const m = new Map(Object.entries(seed));
+  return {
+    get: async (k) => (m.has(k) ? m.get(k) : null),
+    put: async (k, v) => { m.set(k, v); },
+    _map: m,
+  };
+}
+
+test("连击：没有绑 KV 时不限流（不把站停死）", async () => {
+  const r = await strike({}, "u1");
+  assert.equal(r.skipped, true);
+  assert.equal(r.locked, false);
+});
+
+test("连击：第 3 次触发软锁", async () => {
+  const env = { STRIKES: mockKV() };
+  const a = await strike(env, "u1");
+  const b = await strike(env, "u1");
+  const c = await strike(env, "u1");
+  assert.equal(a.locked, false);
+  assert.equal(b.locked, false);
+  assert.equal(c.locked, true, "3 次应锁");
+  assert.equal(strikeResponse(120).status, 429);
+});
+
+test("连击：窗口外自动重置", async () => {
+  const old = Math.floor(Date.now() / 1000) - 100000;
+  const env = { STRIKES: mockKV({ "strike:u2": JSON.stringify({ n: 2, t: old }) }) };
+  const r = await strike(env, "u2", { windowSec: 10 });
+  assert.equal(r.n, 1, "过窗口应重新计 1，而不是继续累加");
+  assert.equal(r.locked, false);
+});
+
+test("连击：不同账号互不影响", async () => {
+  const env = { STRIKES: mockKV() };
+  await strike(env, "a"); await strike(env, "a"); await strike(env, "a");
+  const other = await strike(env, "b");
+  assert.equal(other.locked, false);
+});
+
+/* ───────── 站点自有预设词 ───────── */
+
+test("预设词：写死的擦边模板会被查出来", async () => {
+  const presets = [
+    { name: "ok", prompt: "studio portrait, business attire" },
+    { name: "bad", prompt: "bikini beach nude" },
+  ];
+  const found = await auditPresets(presets, {});
+  assert.equal(found.length, 1);
+  assert.equal(found[0].name, "bad");
+});
+
+test("预设词：全干净时返回空数组", async () => {
+  const found = await auditPresets([{ name: "a", prompt: "sunset landscape" }], {});
+  assert.deepEqual(found, []);
 });

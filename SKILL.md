@@ -65,7 +65,7 @@ npx wrangler d1 execute <DB名> --file=nsfw-schema/d1.sql
 npx wrangler secret put OPENAI_API_KEY        # 缺了就是 fail closed（全拦）
 ```
 
-可选：`OPENAI_CSAM=1`（专用 CSAM 分类器，需向 OpenAI 申请）；KV 绑定 `FLAGS`，key `nsfw_paused=1` 做秒级刹车。
+可选：`OPENAI_CSAM=1`（专用 CSAM 分类器，需向 OpenAI 申请）；KV 绑定 `FLAGS`（key `nsfw_paused=1` 做秒级刹车）与 `STRIKES`（连击软锁，见 A3）。
 
 ### A3 接三段（顺序不可换）
 
@@ -75,19 +75,37 @@ import { pauseGate, checkText, checkImage } from "./nsfw/guard.js";
 const stopped = await pauseGate(request, env);        // ① 刹车：只拦写，不拦读
 if (stopped) return stopped;
 
-const t = await checkText({ text, env, ctx: { jobId, stage: "input_text" } });
-if (t.response) return t.response;                    // ② block→422 / review→202
+const t = await checkText({ text, env, ctx: { jobId, userId, stage: "input_text" } });
+if (t.response) {
+  const s = await strike(env, userId);                // 被拦一次计一次
+  return s.locked ? strikeResponse(s.windowSec) : t.response;  // ② block→422 / review→202
+}
 
-const i = await checkImage({ base64, mime, env, ctx: { jobId, stage: "input_image" } });
+const i = await checkImage({ base64, mime, env, ctx: { jobId, userId, stage: "input_image" } });
 if (i.response) return i.response;                    // ③ 必须在写存储之前
 
 // 只有到这里，才允许落盘 / 调模型 / 返回公开 URL
 ```
 
+**拦下来不扣费**：`checkText/checkImage` 都在扣积分之前返回，被拦的请求没有产生额度消耗——这既是合规要求，也是用户体验（别让人为一次误判付钱）。
+
 **两个位置性硬约束**（放错等于没做）：
 
 1. 图片审核在「写入存储」之前；
 2. 生成物（图/视频）审核在「写入公开存储」与「存储失败回退上游 URL」**两者之前**——放回退之后，回退路径就是绕过。
+
+### A3.5 站里写死的预设词也要审
+
+用户没输入，但**你替他提供了入口**——比如风格预设里写着 `bikini`、`lingerie`、`swimsuit`。这跟用户自己输入是同一个结果。
+
+```bash
+node "$SKILL_DIR/assets/kit/scripts/audit-presets.mjs" presets.json          # 离线关键词层，$0，适合 CI
+node "$SKILL_DIR/assets/kit/scripts/audit-presets.mjs" presets.json --online  # 再跑语义层
+```
+
+命中即退出码 1，挂进 CI 或发版前跑。格式见 `assets/kit/templates/presets.example.json`。
+
+**另一个常被漏的点：BYOK 不免责。** 用户自己填 API Key、内容在你的站上生成，责任仍然是你的——卡组织认的是「这个站在产出什么」，不是「谁付的 token 钱」。
 
 ### A4 政策页（10 分钟）
 
@@ -100,6 +118,7 @@ if (i.response) return i.response;                    // ③ 必须在写存储�
 node --test "$SKILL_DIR/assets/kit/test/"                    # 17 条必须全绿
 bash "$SKILL_DIR/scripts/audit-site.sh" <站点URL> [--share /board]   # FAIL 必须 0
 bash "$SKILL_DIR/scripts/smoke.sh" <站点URL> <POST路径>       # 三条必须全 PASS
+node "$SKILL_DIR/assets/kit/scripts/audit-presets.mjs" presets.json   # 预设词必须干净
 ```
 
 ### A6 交付时附这一行
@@ -221,3 +240,4 @@ NSFW 风控自检：PASS / FAIL
 | 现成组件（guard / schema / 脚本 / 模板 / 单测） | `assets/kit/` |
 | 给客户/同事的一页纸 | `assets/self-check-checklist.html` |
 | 一条命令安装 | `scripts/install.sh` |
+| 预设词审计 | `assets/kit/scripts/audit-presets.mjs` |
