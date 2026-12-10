@@ -1,90 +1,123 @@
-# NSFW Guardrails · 独立站内容风险自查
+# nsfw-guardrails
 
-一套给独立开发者用的小工具：**先判你要不要管，再告诉你补哪一道闸门。**
+> 建站时跟你的 Agent 说一句：**「按 nsfw-guardrails 给这个站接闸门」**。
+> 它会装组件、接三段代码、跑验收，最后给你三行 PASS。
 
-不是又一篇「注意合规」的劝告。这里有一条可执行的判据、五道闸门、一张能勾的清单，和一份能直接交给开发的整改单模板。
+目标不是「审得准」，是**判错时内容也不公开**。四条不变量：
 
-> **English TL;DR** — A practical guardrail kit for indie sites: one decision rule (does user content become a *public* URL?), five moderation gates, a 12-item pre-launch checklist, a 7-step audit for sites already live, and the evidence log schema needed to *prove* you moderated. Built from a real audit of 10 live sites and primary sources (payment processor terms, card-network compliance rules, 18 U.S.C. §2258A, provider docs). Chinese content; the checklist is language-neutral enough to use as-is.
+| # | 不变量 |
+|---|---|
+| I1 | 先审后存：未审内容不写持久存储 |
+| I2 | 先审后发：未审内容不产生公开可访问地址 |
+| I3 | 失败不放行：超时 / 5xx / 无 key → 拒绝或待审 |
+| I4 | 默认私有：用户产出默认只有自己可见，公开必须显式过闸 |
+
+> **English TL;DR** — A drop-in skill for building sites that can't leak NSFW: four invariants (review-before-store, review-before-publish, fail-closed, private-by-default), a dependency-free guard module (text + image + kill switch + audit log), 17 unit tests, an installer, a site auditor and a 3-check smoke test. One sentence to your coding agent; everything else is automated. MIT.
 
 ---
 
-## 30 秒选择你的用法
+## 三种用法
 
-| 你现在的状态 | 用哪个 |
-|---|---|
-| 手上已有一批在跑的站，想知道哪个会出事 | 打开 [`assets/self-check-checklist.html`](assets/self-check-checklist.html)，勾一遍 12 项 |
-| 正在做一个新站，准备上线 | 读 [`SKILL.md`](SKILL.md) 的第 4 节（上线前 Phase 1–4） |
-| 已经出过事 / 被人问过「你怎么审的」 | 读 [`references/05-输出模板.md`](references/05-输出模板.md)，把日志与举证补上 |
-| 只想说服合伙人「这事真会罚」 | 读 [`references/03-外部证据.md`](references/03-外部证据.md)，每条都标了证据等级 |
+### 1. 建站时交给 Agent（推荐）
 
-## 核心判据（一张纸的全部精华）
+把仓库地址给 Agent，说：
 
-> **用户的东西，会不会变成一个谁都能打开的地址？**
+> 按 nsfw-guardrails 给这个站接闸门，做完把三条冒烟的输出贴给我。
 
-会，你就同时拿到了三样东西：一个可传播的载体、一个能被第三方扫到的入口、一份收不回来的证据。三者齐了就是红线站，不管它叫不叫 AI。
+Agent 会读 `SKILL.md` 的模式 A：定级 → 装 → 接三段 → 配政策页 → 跑验收。
 
-不会（结果只存在用户浏览器里，或根本不落服务端），即使天天调大模型，风险也能压到很低。
+### 2. 已有的站点仓库，自己装
 
-**这条判据比「用了什么技术」靠谱得多**——它来自十个真实站点的横评：风险与「用不用 AI」相关性很低，与「有没有把用户内容变成公开地址」相关性极高。
+```bash
+git clone https://github.com/avabb0916/nsfw-guardrails.git
+bash nsfw-guardrails/scripts/install.sh <你的站点仓库>
+```
+
+它会复制 `guard.js / providers.js / keywords.js` 和建表 SQL，并打印要贴进路由的三段代码。
+
+```bash
+npx wrangler d1 execute <DB> --file=nsfw-schema/d1.sql
+npx wrangler secret put OPENAI_API_KEY
+```
+
+### 3. 只想体检一个站（不装任何东西）
+
+```bash
+bash nsfw-guardrails/scripts/audit-site.sh https://your.site [--share /board]
+```
+
+看最后一行：`FAIL 0` 才算没有「能公开的开口」。
+
+---
+
+## 装完之后：三段代码 + 三条命令
+
+```js
+import { pauseGate, checkText, checkImage } from "./nsfw/guard.js";
+
+const stopped = await pauseGate(request, env);        // ① 刹车：只拦写，不拦读
+if (stopped) return stopped;
+
+const t = await checkText({ text, env, ctx: { jobId, stage: "input_text" } });
+if (t.response) return t.response;                    // ② block→422 / review→202
+
+const i = await checkImage({ base64, mime, env, ctx: { jobId, stage: "input_image" } });
+if (i.response) return i.response;                    // ③ 必须在写存储之前
+
+// 只有到这里，才允许落盘 / 调模型 / 返回公开 URL
+```
+
+```bash
+node --test assets/kit/test/                      # 17 条全绿
+bash scripts/audit-site.sh <站点URL>               # FAIL 0
+bash scripts/smoke.sh <站点URL> <POST路径>          # 三条全 PASS
+```
+
+---
 
 ## 里面有什么
 
 ```
-SKILL.md                         # 主文件：两条路径 + 判据 + 12 门禁（给 Agent 读）
-references/
-  01-判定与阈值.md                # 供应商能力矩阵、阈值表、校准方法
-  02-审计方法.md                  # 存量站七步法（最实用的一篇）
-  03-外部证据.md                  # 原文摘录 + 案例 + 证据等级标注
-  04-代码骨架.md                  # provider 抽象、fail closed、日志 DDL、刹车
-  05-输出模板.md                  # 门禁结论 / 审计报告 / 九块整改单
-  06-红队样本与反模式.md           # 八类固定样本 + 13 条反模式
-  07-监管地图-2024-2026.md         # 四个市场的硬法 + 卡组罚则量级（带证据等级）
-assets/
-  self-check-checklist.html       # 一页纸，可打印，不用装任何东西
+SKILL.md                      # 四种模式：建站接入 / 上线自检 / 存量审计 / 事故处置
+scripts/install.sh            # 一条命令装进站点仓库
+scripts/audit-site.sh         # 任意站点体检（只读，10 项检查）
+scripts/smoke.sh              # 部署后三条冒烟
+assets/kit/
+  src/guard.js                # 刹车 / 文本 / 图片 / 日志 / 按 job 导出
+  src/providers.js            # OpenAI 适配；任何异常 → block
+  src/keywords.js             # 第一层词表（含归一化，挡 p.o.r.n 这类）
+  schema/d1.sql               # moderation_events + user_status + 保留策略
+  templates/                  # AUP 片段、举报与下架流程
+  test/guard.test.mjs         # 17 条单测（fail closed / 阈值 / 日志 / 刹车）
+  demo/server.mjs             # 本地可跑的最小示例
+assets/self-check-checklist.html   # 给客户/同事的一页纸
+references/                   # 阈值、审计法、外部证据、代码细节、模板、红队、监管地图
 ```
 
-## 当技能用
+---
 
-`SKILL.md` 的 frontmatter 兼容 Claude Code / 同类 Agent 的技能格式。放进你的技能目录即可：
+## 为什么要有这个东西
 
-```bash
-git clone https://github.com/avabb0916/nsfw-guardrails.git ~/.claude/skills/nsfw-guardrails
-```
+三个事实，按「多远会到」排序：
 
-之后说「帮我把这个站做一次内容风险自查」「要上线了，检查 NSFW 闸门」就会触发。
+1. **卡组织罚的是收单方，收单方转嫁给你**：Visa VIRP 未注册即上线按月最高 10 万美元；Mastercard 违规进 MATCH，五年难开户。
+2. **托管方关站不需要理由**：关站、停解析、封账号，不经过支付通道，也可能连带同引擎其他站。
+3. **监管不管收不收钱**：未上报未成年人内容，月活 1 亿以下服务商初犯上限 60 万美元。
 
-## 三条不值得商量的规则
+原文与案例见 `references/03-外部证据.md`、`references/07-监管地图-2024-2026.md`。
 
-1. **AI 生成不构成豁免。** 支付条款里，AI 生成的同类内容与人工上传并列在同一条禁令下。
-2. **免费只砍掉罚款那一层。** 关站与上报义务跟收不收钱无关。
-3. **能举证比审过更重要。** 出事时被问的是「记录在哪」，不是「你审了吗」。
+## 三条最容易被写错的地方
 
-## 一个被很多人写错的细节
+1. 审核放在「存完之后」——窗口期就是证据。
+2. 输出审核放在「拿到公开链接之后」——链接一旦给出就收不回；尤其别忘了「存储失败回退上游 URL」这条路径。
+3. `catch { return true }`——一行兜底能让前面全部归零。
 
-通用审核模型里的 `sexual/minors` 类别**只对文本有效**。只传图片时该分数恒为 0——所以「图片命中就拦」这条规则会永远不触发，看起来最严，实际从不工作。图片端必须用专用分类器。
+## 边界
 
-这类「判定线写了但不生效」的坑，是本仓库存在的主要理由之一。详见 [`references/01-判定与阈值.md`](references/01-判定与阈值.md) §4。
-
-## 证据与边界
-
-- 政策条款与供应商文档会变，引用处都标了版本日期；**执行前以你在用的那份为准**。
-- 本仓库不构成法律意见。涉及未成年人内容的处置，一律走人工与执法流程，不要自动化。
-- 外部案例中标注「未核实」的，只能证明方向，不能证明金额或频率。
-
-## 配套代码
-
-零开口架构的参考实现（可直接复制进仓库）：`guard.js`（刹车/文本/图片/日志）、`schema/d1.sql`、`scripts/audit-site.sh`（站点体检）、`scripts/smoke.sh`（三条冒烟）、17 条单测。目标不是「审得准」，是「判错时内容也不公开」。
-
-## 配套文章
-
-《NSFW 到底是什么》——从社群里的那张 5 万美元罚单讲起：NSFW 的边界、四层风险、六种解法，以及这套自查是怎么从十个真实站点的翻查里长出来的。X 文章发布后把链接补在这里。
-
-## 更新日志
-
-- **v2.1**（2026-12）新增 `07-监管地图`：美/欧/英/澳硬法、Visa VIRP 与 Mastercard BRAM 的罚则量级、去平台化时间线，每条标证据等级
-- **v2.0**（2026-12）两条路径（上线前 / 存量审计）、六份参考、一页清单；修正「图片端未成年人判定」错误
-- v1.0（2026-12）单文件版，只管上线前
+- 不保证模型判对，只保证**判错时内容不公开**。
+- 不替你写 AUP 主体信息、不替你应对监管问询。
+- **不能用于成人向产品**（独立主体、独立收单、年龄验证，另立规范）。
 
 ## License
 
-MIT。用得上就拿走；改了不用告诉我，但如果它帮你避免了一次事故，回来说一声。
+MIT。用得上就拿走。
